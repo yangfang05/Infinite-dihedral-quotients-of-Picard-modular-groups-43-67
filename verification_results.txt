@@ -1,0 +1,2 @@
+d=43: 6,188 generator images, 430,608 defining relations verified. R and Tr map to a reflection and a unit translation, so the map is onto.
+d=67: 26,102 generator images, 2,289,121 defining relations verified. R and Tr map to a reflection and a unit translation, so the map is onto.
