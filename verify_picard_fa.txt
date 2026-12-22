@@ -1,0 +1,132 @@
+"""Check explicit epimorphisms from the Picard groups for d=43 and d=67 to D_infinity.
+
+Source: Deraux--Xu, Torsion in 1-Cusped Picard Modular Groups,
+doi:10.1007/s00031-022-09783-z, and their pic-mod repository:
+https://plmlab.math.cnrs.fr/deraux/pic-mod
+Commit dd94cb089ed2de1fcd30a4261b833a8f1b8b4f4f,
+files giac/presentations/pres_giac_43.m and pres_giac_67.m.
+
+Usage:
+    python verify_picard_fa.py /path/to/pic-mod
+    python verify_picard_fa.py /path/to/directory-containing-the-two-m-files
+
+The adjacent CSV files give the exact affine map n -> sign*n + shift
+for each generator. The verifier checks every defining relator over Z.
+"""
+
+import argparse
+import csv
+import re
+from itertools import chain
+from pathlib import Path
+
+
+PRESENTATION_SIZES = {
+    43: (6188, 430608),
+    67: (26102, 2289121),
+}
+REQUIRED_IMAGES = {
+    b"R": (-1, 0),
+    b"Tr": (1, 1),
+    b"Tt": (1, 0),
+    b"Tv": (1, 0),
+}
+TERM = re.compile(rb"([A-Za-z][A-Za-z0-9]*)(?:\^(-?\d+))?")
+
+
+def load_images(discriminant):
+    certificate = Path(__file__).with_name(f"images_{discriminant}.csv")
+    images = {}
+    with certificate.open(newline="", encoding="ascii") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames != ["generator", "sign", "shift"]:
+            raise ValueError(f"{certificate.name}: unexpected columns")
+        for row in reader:
+            name = row["generator"].encode("ascii")
+            sign, shift = int(row["sign"]), int(row["shift"])
+            if name in images or sign not in (-1, 1):
+                raise ValueError(f"{certificate.name}: invalid row for {name!r}")
+            images[name] = sign, shift
+    for name, expected in REQUIRED_IMAGES.items():
+        if images.get(name) != expected:
+            raise ValueError(f"{certificate.name}: incorrect image of {name!r}")
+    return images
+
+
+def term_image(term, images, cache):
+    term = term.strip()
+    if term not in cache:
+        match = TERM.fullmatch(term)
+        if match is None:
+            raise ValueError(f"Invalid relator term: {term!r}")
+        name, power = match.groups()
+        exponent = 1 if power is None else int(power)
+        sign, shift = images[name]
+        if sign == 1:
+            cache[term] = 1, exponent * shift
+        else:
+            cache[term] = (-1, shift) if exponent % 2 else (1, 0)
+    return cache[term]
+
+
+def verify_file(path, discriminant, images):
+    expected_generators, expected_relators = PRESENTATION_SIZES[discriminant]
+    cache = dict(images)
+    with path.open("rb") as stream:
+        header, first_relator = stream.readline().split(b"|", 1)
+        match = re.fullmatch(rb"G\s*<([^>]+)>\s*:=\s*Group\s*<([^>]+)", header.strip())
+        if match is None:
+            raise ValueError(f"{path.name}: unexpected presentation header")
+        names, declared_names = (
+            [name.strip() for name in group.split(b",")] for group in match.groups()
+        )
+        if names != declared_names or len(names) != expected_generators or set(names) != set(images):
+            raise ValueError(f"{path.name}: generator list does not match the certificate")
+
+        relator_count = 0
+        ended = False
+        for line in chain((first_relator,), stream):
+            word = line.strip()
+            if not word:
+                continue
+            if ended:
+                raise ValueError(f"{path.name}: text after the end of the presentation")
+            ended = word.endswith(b">;")
+            if not ended and not word.endswith(b","):
+                raise ValueError(f"{path.name}: missing relator delimiter")
+            word = word[:-2] if ended else word[:-1]
+            relator_count += 1
+
+            sign, shift = 1, 0
+            for term in word.split(b"*"):
+                term_sign, term_shift = term_image(term, images, cache)
+                # (sign, shift) composed with (term_sign, term_shift).
+                shift += sign * term_shift
+                sign *= term_sign
+            if (sign, shift) != (1, 0):
+                raise ValueError(
+                    f"{path.name}: relator {relator_count} maps to {(sign, shift)}"
+                )
+
+        if not ended or relator_count != expected_relators:
+            raise ValueError(f"{path.name}: unexpected end or number of relators")
+    print(
+        f"d={discriminant}: {len(images):,} generator images, {relator_count:,} defining relations verified. "
+        "R and Tr map to a reflection and a unit translation, so the map is onto."
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path, help="Path to pic-mod or its presentation directory")
+    args = parser.parse_args()
+    data_dir = args.source / "giac" / "presentations"
+    if not data_dir.is_dir():
+        data_dir = args.source
+    for discriminant in PRESENTATION_SIZES:
+        path = data_dir / f"pres_giac_{discriminant}.m"
+        verify_file(path, discriminant, load_images(discriminant))
+
+
+if __name__ == "__main__":
+    main()
